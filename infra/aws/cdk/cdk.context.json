@@ -1,0 +1,12 @@
+{
+  "hosted-zone:account=363437155704:domainName=field-engineering.playerzero.run:region=us-west-2": {
+    "Id": "/hostedzone/Z08146101GZL2R7HZXYJ",
+    "Name": "field-engineering.playerzero.run."
+  },
+  "availability-zones:account=363437155704:region=us-west-2": [
+    "us-west-2a",
+    "us-west-2b",
+    "us-west-2c",
+    "us-west-2d"
+  ]
+}

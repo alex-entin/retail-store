@@ -1,0 +1,55 @@
+# Tempo — trace storage that PlayerZero can query through MCP.
+#
+# THE LINE THAT MATTERS is query_frontend.mcp_server.enabled below. Tempo ships its own
+# MCP server, and mcp-grafana proxies it. With the flag off, PlayerZero gets dashboards,
+# logs and metrics but NOT distributed traces — which are the only signal that supports
+# "this symptom came from that commit". Requires Tempo >= 2.9.
+
+server:
+  http_listen_port: 3200
+
+distributor:
+  receivers:
+    otlp:
+      protocols:
+        http:
+          endpoint: 0.0.0.0:4318
+        grpc:
+          endpoint: 0.0.0.0:4317
+
+ingester:
+  max_block_duration: 5m
+
+compactor:
+  compaction:
+    # A lab does not need long history, and unbounded retention on a single disk is how
+    # this quietly fills up. 24h is plenty to demo against.
+    block_retention: 24h
+
+storage:
+  trace:
+    backend: local
+    local:
+      path: /var/tempo/blocks
+    wal:
+      path: /var/tempo/wal
+
+# metrics_generator is OFF.
+#
+# It was briefly enabled with the local-blocks processor to provide service dependency
+# graphs. local-blocks holds recent traces in memory with no bound, and Tempo grew to
+# 7.6 GB of a 15.6 GB box within half an hour — the same unbounded-growth failure as
+# Jaeger's in-memory store, just faster. Service graphs are a nice-to-have that also
+# require a Prometheus datasource we do not have, so they are not worth the memory.
+#
+# If they are wanted later: enable service-graphs ONLY, never local-blocks, and add a
+# Prometheus remote-write target plus explicit limits.
+
+overrides:
+  defaults:
+    ingestion:
+      max_traces_per_user: 20000
+
+query_frontend:
+  mcp_server:
+    enabled: true

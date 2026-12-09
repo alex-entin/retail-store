@@ -1,0 +1,29 @@
+# Second collector config, merged on top of the vendored one.
+#
+# The upstream config lives at garage-sale/site-demo/src/app/otel-collector-config.yml,
+# INSIDE the subtree, which we do not edit. The collector accepts repeated --config flags
+# and deep-merges them, so this file adds a destination without touching upstream's.
+#
+# Merge semantics that matter here: maps merge, but a pipeline's `exporters` LIST is
+# replaced wholesale. So both exporters must be named below — dropping otlphttp/jaeger
+# would silently stop feeding Jaeger, which src/e2e/scripts/assert-traces.sh depends on.
+
+exporters:
+  otlphttp/tempo:
+    endpoint: http://tempo:4318
+
+processors:
+  # Upstream ships an empty processor chain. Under continuous traffic that means one
+  # export per span batch with no bounds. Batching is the cheapest protection against
+  # the collector becoming the bottleneck.
+  batch:
+    send_batch_size: 200
+    send_batch_max_size: 200
+    timeout: 5s
+
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [otlphttp/jaeger, otlphttp/tempo]

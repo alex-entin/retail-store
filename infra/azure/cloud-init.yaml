@@ -1,0 +1,23 @@
+#cloud-config
+# Deliberately does one job: make the box able to run Docker Compose.
+# The application itself is pushed up by deploy.sh, so no git credentials are
+# baked into instance metadata and redeploying is a file sync, not a rebuild.
+
+package_update: true
+
+runcmd:
+  - install -m 0755 -d /etc/apt/keyrings
+  - curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+  - chmod a+r /etc/apt/keyrings/docker.asc
+  - |
+    echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu $(. /etc/os-release && echo $VERSION_CODENAME) stable" > /etc/apt/sources.list.d/docker.list
+  - apt-get update
+  - DEBIAN_FRONTEND=noninteractive apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+  - usermod -aG docker azureuser
+  - systemctl enable --now docker
+  # OpenSearch will not start below this, and Ubuntu's default is far lower.
+  - sysctl -w vm.max_map_count=262144
+  - echo 'vm.max_map_count=262144' > /etc/sysctl.d/99-opensearch.conf
+  - install -d -o azureuser -g azureuser /home/azureuser/lab
+  # deploy.sh waits on this file, so it must be the last thing that happens.
+  - touch /var/lib/cloud/instance/lab-ready

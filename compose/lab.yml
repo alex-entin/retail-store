@@ -1,0 +1,59 @@
+# VM-specific overlay: what the storefront serves on, what stays private, and traffic.
+# Applied last, after compose/images.yml.
+
+services:
+  # Serve the storefront on :80 so the demo URL is a bare hostname.
+  ui:
+    ports: !override
+      - "80:8080"
+
+  # SECURITY: upstream's compose.override.yaml resets the published ports of every
+  # service EXCEPT opensearch, which ships with security disabled. On a public VM
+  # that is an open, unauthenticated cluster. Close it.
+  opensearch:
+    ports: !override []
+
+  # Observability stays on loopback — reachable over an SSH tunnel, not the internet.
+  jaeger:
+    ports: !override
+      - "127.0.0.1:16686:16686"
+
+  otel-collector:
+    ports: !override
+      - "127.0.0.1:4318:4318"
+
+  # Continuous background traffic. Without it a single error proves nothing.
+  # scenario.yml ships with `duration: 0` (one pass) and targets localhost:8888,
+  # so both are overridden here rather than edited in the subtree.
+  load-generator:
+    image: artilleryio/artillery:2.0.22
+    restart: unless-stopped
+    depends_on:
+      ui:
+        condition: service_healthy
+    # PATH RULE: Compose resolves relative volume paths against the PROJECT DIRECTORY,
+    # not against the file they are written in. The project directory is the directory of
+    # the FIRST -f file, i.e. garage-sale/site-demo/src/app/. So this is ../load-generator,
+    # NOT ../garage-sale/site-demo/src/load-generator — the latter silently resolves to a
+    # path that does not exist, and Docker creates it as an empty root-owned directory
+    # rather than failing.
+    volumes:
+      - ../load-generator:/scripts:ro
+    command: >
+      run
+      --target http://ui:8080
+      --overrides '{"config":{"phases":[{"duration":3600,"arrivalRate":1,"maxVusers":15}]}}'
+      /scripts/scenario.yml
+    # Without this, `compose up --wait` reports a crash-looping container as healthy,
+    # because "started" is all it can check — which is exactly how a load generator that
+    # had never once run got reported as fine.
+    #
+    # The image has no pgrep, no ps, no curl and no wget, so the check reads PID 1's
+    # command line directly. If artillery has died, the container is restarting and PID 1
+    # will not match.
+    healthcheck:
+      test: ["CMD-SHELL", "grep -q artillery /proc/1/cmdline || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 40s

@@ -1,0 +1,12 @@
+# Copy to terraform.tfvars and edit. terraform.tfvars is gitignored.
+
+# Optional: restrict who can reach the SSH port. Password login is already disabled,
+# so leaving this as "*" mainly just means bot noise in the logs rather than real risk.
+# To lock it down anyway, run `curl -s ifconfig.me` and put your address here.
+# ssh_source_cidr = "1.2.3.4/32"
+
+# Defaults are fine for everything else:
+# name                = "pz-demo-lab"
+# location            = "eastus"
+# vm_size             = "Standard_D4ps_v6"
+# ssh_public_key_path = "~/.ssh/id_ed25519.pub"

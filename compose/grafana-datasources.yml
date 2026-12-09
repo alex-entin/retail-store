@@ -1,0 +1,31 @@
+# Provisioned at Grafana startup so nobody has to click through a setup wizard.
+apiVersion: 1
+
+datasources:
+  - name: Tempo
+    type: tempo
+    uid: tempo
+    access: proxy
+    url: http://tempo:3200
+    isDefault: true
+    jsonData:
+      # streamingEnabled is deliberately NOT set.
+      #
+      # With streaming on, Grafana runs TraceQL search over gRPC against this datasource
+      # URL — which is Tempo's HTTP port. The datasource health check then fails with
+      # "frame too large, note that the frame header looked like an HTTP/1.1 header", and,
+      # worse, searches through the datasource return an EMPTY result rather than an error.
+      # Tempo is fine; the query path is not. It must be explicitly false — OMITTING it is
+      # not enough, because Grafana 13 defaults the health check to the streaming path.
+      streamingEnabled:
+        search: false
+      timeout: 30
+
+  - name: Loki
+    type: loki
+    uid: loki
+    access: proxy
+    url: http://loki:3100
+    jsonData:
+      timeout: 30
+      maxLines: 1000

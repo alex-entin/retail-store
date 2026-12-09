@@ -1,0 +1,172 @@
+# Step 2: give the app's telemetry a home PlayerZero can read from.
+#
+# PlayerZero's own OTLP ingest is deprecated (the backend OTel docs were removed in March
+# 2026 and replaced by MCP connectors), so the model is: the app ships traces to an
+# observability tool, and PlayerZero reads that tool over MCP. Which tool is deliberately
+# swappable — that swappability is the thing worth demonstrating.
+#
+# Jaeger stays. src/e2e/scripts/assert-traces.sh queries it, and there is no reason to
+# remove something that works. The collector fans out to both.
+
+services:
+  # ---------------------------------------------------------------- bound the vendored Jaeger
+  #
+  # Jaeger all-in-one stores traces in memory with NO default bound. Under continuous
+  # traffic it grew until the host thrashed — twice, roughly three days apart each time.
+  # The machine never OOM-killed anything; it simply ran out of headroom, so SSH failed
+  # during banner exchange and the storefront stopped responding while small resident
+  # processes kept answering. A reboot fixed it and destroyed the evidence each time.
+  #
+  # MEMORY_MAX_TRACES bounds the ring buffer. 50k is a few hours of history at this
+  # traffic rate, which is more than a demo needs.
+  jaeger:
+    environment:
+      MEMORY_MAX_TRACES: "50000"
+    mem_limit: 1g
+
+  # ---------------------------------------------------------------- trace storage
+  tempo:
+    image: grafana/tempo:2.9.5
+    restart: unless-stopped
+    # Every container we add carries a limit. Without one, a single leaking process takes
+    # the whole host down instead of just itself — which is exactly what kept happening.
+    # With a limit, Docker kills and restarts that one container and the demo survives.
+    # Note the vendored app services already do this (ui is mem_limit: 512m); the
+    # observability stack did not inherit that discipline until now.
+    #
+    # 3g rather than 2g: Tempo was measured at 1.6 GiB one minute after boot while
+    # replaying its WAL from ~1.1 GB of on-disk blocks. A limit near the replay peak
+    # would OOM-loop it on every restart, which is worse than no limit at all.
+    mem_limit: 3g
+    command: ["-config.file=/etc/tempo.yaml"]
+    volumes:
+      - ../../../compose/tempo.yaml:/etc/tempo.yaml:ro
+      - tempo-data:/var/tempo
+    # No container healthcheck: this image is DISTROLESS — no /bin/sh, no wget — so any
+    # CMD/CMD-SHELL test fails with "exec: /bin/sh: no such file or directory" regardless
+    # of whether Tempo is fine. Readiness is asserted from the VM host by deploy.sh
+    # against the loopback port below, which also gives a debugging handle.
+    ports:
+      - "127.0.0.1:3200:3200"
+
+  # ---------------------------------------------------------------- log storage
+  loki:
+    image: grafana/loki:3.7.7
+    restart: unless-stopped
+    mem_limit: 1g
+    command: ["-config.file=/etc/loki/loki.yaml"]
+    volumes:
+      # PATH RULE: relative to the PROJECT DIRECTORY (garage-sale/site-demo/src/app/),
+      # not to this file. See the note on the collector below.
+      - ../../../compose/loki.yaml:/etc/loki/loki.yaml:ro
+      - loki-data:/loki
+    ports:
+      - "127.0.0.1:3100:3100"
+
+  # ---------------------------------------------------------------- log shipper
+  #
+  # Reads container logs via the Docker socket and pushes them to Loki. Promtail would
+  # also work but is end-of-life; Alloy replaces it.
+  alloy:
+    image: grafana/alloy:v1.19.2
+    restart: unless-stopped
+    mem_limit: 512m
+    depends_on:
+      loki:
+        condition: service_started
+    command:
+      - "run"
+      - "--server.http.listen-addr=0.0.0.0:12345"
+      - "--storage.path=/var/lib/alloy/data"
+      - "/etc/alloy/config.alloy"
+    volumes:
+      - ../../../compose/alloy-config.alloy:/etc/alloy/config.alloy:ro
+      # Read-only socket access: Alloy only needs to list containers and read their logs.
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - alloy-data:/var/lib/alloy/data
+
+  # ---------------------------------------------------------------- the human view
+  grafana:
+    image: grafana/grafana:13.1.4
+    restart: unless-stopped
+    mem_limit: 512m
+    depends_on:
+      tempo:
+        condition: service_started
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_FEATURE_TOGGLES_ENABLE: "traceqlEditor traceQLStreaming"
+    volumes:
+      - ../../../compose/grafana-datasources.yml:/etc/grafana/provisioning/datasources/tempo.yml:ro
+      - grafana-data:/var/lib/grafana
+    # Loopback only. Reach it with:
+    #   ssh -L 3000:localhost:3000 azureuser@<host>
+    # Publish on 0.0.0.0 if you want to show Grafana itself during a demo.
+    ports:
+      - "127.0.0.1:3000:3000"
+    # Also asserted host-side by deploy.sh rather than in-container, for the same reason
+    # as Tempo — container healthchecks here depend on tooling the image may not ship.
+
+  # ---------------------------------------------------------------- the door PlayerZero knocks on
+  #
+  # Started separately by deploy.sh (profile "mcp") because it needs a Grafana service
+  # account token, which cannot exist until Grafana is running. deploy.sh creates the
+  # token, writes it to .env, then brings this up.
+  mcp-grafana:
+    image: grafana/mcp-grafana:1.2.0
+    restart: unless-stopped
+    mem_limit: 256m
+    profiles: ["mcp"]
+    depends_on:
+      grafana:
+        condition: service_started
+    environment:
+      GRAFANA_URL: http://grafana:3000
+      GRAFANA_SERVICE_ACCOUNT_TOKEN: ${GRAFANA_SA_TOKEN:?run deploy.sh, which creates this}
+      MCP_GRAFANA_SERVER_TOKEN: ${MCP_TOKEN:?run deploy.sh, which creates this}
+    command:
+      - "-t=streamable-http"
+      - "-address=0.0.0.0:8000"
+      # PlayerZero connects to the public hostname, so the Host header will not be a
+      # loopback variant and the default allowlist would reject it. The bearer token
+      # above is the actual protection; this check is about DNS rebinding, which does
+      # not apply to a non-browser caller.
+      - "-allowed-hosts=*"
+      # Read-only. The workflow being demoed structurally cannot mutate the environment
+      # it is reasoning about, which is a property worth having during a live demo.
+      - "-disable-write"
+      # Proxied tools are how Tempo's own MCP server is reached — tempo_get-trace and
+      # tempo_traceql-search surface through here. Never pass -disable-proxied.
+      # Loki's guardrail defaults to 'off', and Loki does not enforce a byte limit on a
+      # log query without a line filter — so one broad selector from an agent can scan
+      # enormous volumes. Enforce it.
+      - "-loki-guardrail-mode=enforce"
+      - "-log-level=info"
+    ports:
+      - "8000:8000"
+
+  # ---------------------------------------------------------------- fan out to Tempo
+  #
+  # Overrides the vendored collector's command to load a second config.
+  #
+  # PATH RULE: relative volume paths resolve against the PROJECT DIRECTORY — the directory
+  # of the first -f file, garage-sale/site-demo/src/app/ — NOT against this file. Hence
+  # ../../../compose/. Getting this wrong does not error: Docker creates an empty
+  # root-owned directory at the wrong path and mounts that instead.
+  otel-collector:
+    mem_limit: 512m
+    command:
+      - "--config=/etc/otel-collector-config.yml"
+      - "--config=/etc/otel-tempo.yml"
+    volumes:
+      - ../../../compose/otel-tempo.yml:/etc/otel-tempo.yml:ro
+    depends_on:
+      tempo:
+        condition: service_started
+
+volumes:
+  tempo-data:
+  grafana-data:
+  loki-data:
+  alloy-data:

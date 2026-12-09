@@ -1,0 +1,53 @@
+# The observability host's stack.
+#
+# Pulled from S3 by cloud-init and started with `docker compose up`. Changing this file and
+# redeploying the observability stack replaces it on the box.
+#
+# Every container carries a memory limit. The Azure lab wedged twice in three days because
+# nothing bounded the observability containers: the host ran out of headroom, SSH failed during
+# banner exchange, and a reboot destroyed the evidence each time. With a limit, Docker kills the
+# one container that is misbehaving instead of taking the host with it.
+
+services:
+  # ---------------------------------------------------------------- checkout's session store
+  #
+  # Matches the image the upstream compose stack uses, so behaviour is the same as the laptop and
+  # the Azure lab. This is the cheap stand-in for ElastiCache; promoting it later is a change of
+  # two inputs on the application stack and nothing else.
+  redis:
+    image: redis:6.0-alpine
+    restart: unless-stopped
+    mem_limit: 256m
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+  # ---------------------------------------------------------------- orders' message broker
+  #
+  # The stand-in for Amazon MQ. Credentials come from Secrets Manager via the environment, so
+  # nothing here is committed.
+  rabbitmq:
+    image: rabbitmq:3-management
+    restart: unless-stopped
+    mem_limit: 768m
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USERNAME:?set by cloud-init from Secrets Manager}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?set by cloud-init from Secrets Manager}
+    ports:
+      - "5672:5672"
+      # Management UI stays on loopback. Reach it with an SSM port forward:
+      #   aws ssm start-session --target <id> \
+      #     --document-name AWS-StartPortForwardingSession \
+      #     --parameters '{"portNumber":["15672"],"localPortNumber":["15672"]}'
+      - "127.0.0.1:15672:15672"
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s

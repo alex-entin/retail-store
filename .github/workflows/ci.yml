@@ -1,0 +1,62 @@
+# Checks that need no cloud credentials: the CDK app compiles and synthesizes, and the
+# local Compose stack resolves. Nothing here deploys.
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  cdk:
+    name: CDK synth
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: infra/aws/cdk
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: infra/aws/cdk/package-lock.json
+
+      - run: npm ci
+
+      - run: npx tsc --noEmit
+
+      # Lookups resolve from the committed cdk.context.json. A new lookup whose result is not
+      # committed fails here rather than reaching for AWS credentials CI does not have.
+      - run: npx cdk synth --quiet --lookups=false
+
+  compose:
+    name: Compose config
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Placeholder values. Interpolation requires every variable, including the MCP ones.
+      - run: |
+          printf 'DB_PASSWORD=ci\nGRAFANA_ADMIN_PASSWORD=ci\nMCP_TOKEN=ci\nGRAFANA_SA_TOKEN=placeholder\n' > .env
+
+      # The same layers as the README's local run and infra/azure/deploy.sh. The build check
+      # is deploy.sh's: an image that would be compiled instead of pulled is a failure.
+      - run: |
+          docker compose --env-file .env -p garage-sale --profile mcp \
+            -f site-demo/src/app/docker-compose.yml \
+            -f site-demo/src/app/compose.override.yaml \
+            -f site-demo/src/app/docker-compose.tracing.yml \
+            -f compose/images.yml \
+            -f compose/lab.yml \
+            -f compose/observability.yml \
+            config > resolved.yml
+          if grep -q 'build:' resolved.yml; then
+            echo "::error::build: keys survived the merge — the stack would compile instead of pull"
+            exit 1
+          fi

@@ -1,0 +1,46 @@
+// Alloy — ships container logs into Loki.
+//
+// Discovers containers through the Docker socket rather than tailing log files, so a
+// container that is recreated is picked up automatically. Promtail would also work but is
+// end-of-life; Alloy is its replacement.
+
+discovery.docker "containers" {
+	host = "unix:///var/run/docker.sock"
+}
+
+discovery.relabel "containers" {
+	targets = discovery.docker.containers.targets
+
+	// Docker reports names as "/garage-sale-ui-1"; strip the leading slash so the label
+	// matches what `docker ps` shows and what a person would type.
+	rule {
+		source_labels = ["__meta_docker_container_name"]
+		regex         = "/(.*)"
+		target_label  = "container"
+	}
+
+	// Compose service name, which is the more useful grouping for queries:
+	// {service="ui"} rather than {container="garage-sale-ui-1"}.
+	rule {
+		source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+		target_label  = "service"
+	}
+
+	rule {
+		source_labels = ["__meta_docker_container_log_stream"]
+		target_label  = "stream"
+	}
+}
+
+loki.source.docker "containers" {
+	host       = "unix:///var/run/docker.sock"
+	targets    = discovery.relabel.containers.output
+	labels     = {job = "docker"}
+	forward_to = [loki.write.default.receiver]
+}
+
+loki.write "default" {
+	endpoint {
+		url = "http://loki:3100/loki/api/v1/push"
+	}
+}
