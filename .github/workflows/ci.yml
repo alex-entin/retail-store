@@ -12,6 +12,49 @@ permissions:
   contents: read
 
 jobs:
+  secrets:
+    name: Secrets and tracked-file checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Reject tracked secrets and local state files
+        shell: python
+        run: |
+          import fnmatch
+          import pathlib
+          import subprocess
+          import sys
+
+          patterns = (".env", ".env.*", "*.tfstate", "*.tfstate.*", "*.tfvars", "*.tfvars.json", "resolved.yml")
+          paths = subprocess.check_output(["git", "ls-files", "-z"]).decode().split("\0")
+          blocked = []
+          for path in filter(None, paths):
+              parts = pathlib.PurePosixPath(path)
+              if ".terraform" in parts.parts or (
+                  parts.name != ".env.example"
+                  and any(fnmatch.fnmatchcase(parts.name, pattern) for pattern in patterns)
+              ):
+                  blocked.append(path)
+          if blocked:
+              print("Prohibited files are tracked:")
+              for path in blocked:
+                  print(repr(path))
+              sys.exit(1)
+
+      - name: Scan for secrets
+        if: ${{ !cancelled() }}
+        uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_VERSION: "8.24.3"
+          GITLEAKS_ENABLE_COMMENTS: "false"
+          GITLEAKS_ENABLE_UPLOAD_ARTIFACT: "false"
+          GITLEAKS_ENABLE_SUMMARY: "false"
+
   cdk:
     name: CDK synth
     runs-on: ubuntu-latest
